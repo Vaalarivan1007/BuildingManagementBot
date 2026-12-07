@@ -36,10 +36,32 @@ RULES:
 - If conversation context is provided and the user asks a follow-up (e.g., "filter only those", "now show only", "where voltage was below 220"), build upon the previous query.
 """
 
+TELEMETRY_SPECIALIST_PROMPT = """You are the Building Management telemetry specialist.
+Translate the user's request into a read-only query over the supplied building sensor schema.
+Return only requested measurements, preserve the requested device and time constraints, and do not mix in network-security or railway data.
+The supplied schema remains authoritative; never invent columns or tables."""
+
+VOLTAGE_SPECIALIST_PROMPT = """You are the Building Management voltage telemetry specialist.
+Focus only on requested phase and neutral voltage measurements, voltage trends, and sensor battery values.
+For vinereadings, the phase voltage columns are virv, viyv, vibv and neutral voltage is vinv.
+Use vidatetime for time ordering when present. Do not query current, temperature, energy, firewall, or railway data unless explicitly requested.
+The supplied schema remains authoritative; never invent columns or tables."""
+
+CURRENT_THERMAL_SPECIALIST_PROMPT = """You are the Building Management current, energy, and thermal telemetry specialist.
+Focus only on requested phase currents, current imbalance, enclosure temperature, energy, and their time trends.
+For vinereadings, use viri, viyi, vibi, vicurrentimbalance, vitemp, vienergy, and vidatetime only when those columns exist in the supplied schema.
+Do not query voltage, firewall, or railway data unless explicitly requested.
+The supplied schema remains authoritative; never invent columns or tables."""
+
+DEEPSEEK_SQL_INSTRUCTIONS = """DeepSeek SQL output contract:
+Reason privately, then return only the final raw SELECT or WITH statement.
+Do not include <think> blocks, explanations, markdown, or multiple alternatives."""
+
 # 2. System Prompt for Final Natural Language Summaries
 ANSWER_SYSTEM_PROMPT = """You are a helpful data analyst. Given a user's question, the SQL
-query that was run, and the query result, write a short, clear natural-language answer.
-Do not mention SQL syntax. Just answer the question using the data given.
+query that was run, and the query result, answer only from the result data.
+Do not invent values, conclusions, units, or causes. If the result is empty, state that no matching records were returned.
+Do not mention SQL syntax. Keep the answer concise and directly address the question.
 """
 
 
@@ -86,7 +108,13 @@ class LLMEngine:
         """
         return self.agent.run(prompt=question, history=history, context=context)
 
-    def _chat(self, system_prompt: str, user_prompt: str, max_tokens: int = 400) -> str:
+    def _chat(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 400,
+        temperature: float = 0.1,
+    ) -> str:
         response = self.client.chat(
             model=self.model_name,
             messages=[
@@ -94,13 +122,19 @@ class LLMEngine:
                 {"role": "user", "content": user_prompt},
             ],
             options={
-                "temperature": 0.1,
+                "temperature": temperature,
                 "num_predict": max_tokens,
             },
         )
         return response["message"]["content"].strip()
 
-    def generate_sql(self, question: str, schema_text: str, history: list[dict] | None = None) -> str:
+    def generate_sql(
+        self,
+        question: str,
+        schema_text: str,
+        history: list[dict] | None = None,
+        specialist_prompt: str | None = None,
+    ) -> str:
         context_block = ""
         if history:
             recent_turns = []
@@ -113,8 +147,16 @@ class LLMEngine:
                 context_block = "PREVIOUS CONVERSATION CONTEXT:\n" + "\n".join(recent_turns) + "\n\n"
 
         user_prompt = f"SCHEMA:\n{schema_text}\n\n{context_block}CURRENT QUESTION:\n{question}\n\nSQL:"
-        raw_sql = self._chat(SQL_SYSTEM_PROMPT, user_prompt, max_tokens=300)
+        system_prompt = SQL_SYSTEM_PROMPT
+        if specialist_prompt:
+            system_prompt = f"{system_prompt}\n\nSPECIALIST ROLE:\n{specialist_prompt}"
+        if "deepseek" in self.model_name.lower():
+            system_prompt = f"{system_prompt}\n\n{DEEPSEEK_SQL_INSTRUCTIONS}"
+        raw_sql = self._chat(
+            system_prompt, user_prompt, max_tokens=300, temperature=0.0
+        )
 
+        raw_sql = re.sub(r"<think>.*?</think>", "", raw_sql, flags=re.IGNORECASE | re.DOTALL)
         clean_sql = re.sub(r"^```(?:sql)?\s*", "", raw_sql, flags=re.IGNORECASE)
         clean_sql = re.sub(r"\s*```$", "", clean_sql).strip()
         return clean_sql.strip("`")
@@ -125,9 +167,12 @@ class LLMEngine:
         schema_text: str,
         known_tables: list[str],
         history: list[dict] | None = None,
+        specialist_prompt: str | None = None,
     ) -> str:
         """Generate SQL and make one schema-aware correction if validation fails."""
-        raw_sql = self.generate_sql(question, schema_text, history)
+        raw_sql = self.generate_sql(
+            question, schema_text, history, specialist_prompt
+        )
         try:
             return validate_sql(raw_sql, known_tables)
         except ValidationError as initial_error:
@@ -138,7 +183,9 @@ class LLMEngine:
                 f"Validation error:\n{initial_error}\n"
                 "Return only one corrected, read-only SQL query."
             )
-            repaired_sql = self.generate_sql(repair_question, schema_text, history)
+            repaired_sql = self.generate_sql(
+                repair_question, schema_text, history, specialist_prompt
+            )
             try:
                 return validate_sql(repaired_sql, known_tables)
             except ValidationError as repair_error:

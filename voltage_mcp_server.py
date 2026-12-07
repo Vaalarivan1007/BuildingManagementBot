@@ -8,7 +8,7 @@ from decimal import Decimal
 import pandas as pd
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql
-from llm_engine import LLMEngine
+from llm_engine import LLMEngine, VOLTAGE_SPECIALIST_PROMPT
 
 engine = None
 
@@ -61,7 +61,11 @@ def handle_request(request):
 
                 llm = get_engine()
                 raw_sql = llm.generate_validated_sql(
-                    natural_prompt, schema_text, tables, history=[]
+                    natural_prompt,
+                    schema_text,
+                    tables,
+                    history=[],
+                    specialist_prompt=VOLTAGE_SPECIALIST_PROMPT,
                 )
                 clean_sql = validate_sql(raw_sql, tables)
                 pretty_sql = format_sql(clean_sql)

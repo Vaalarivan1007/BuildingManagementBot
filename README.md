@@ -46,6 +46,13 @@ v                        JSON-RPC (stdio)                          v
 4. **Master Agent Orchestrator (`orchestrator.py`)**
    * Parses combined multi-agent prompts, dispatches RPC calls to the respective agent stdio processes, and aggregates their outputs into a unified response.
 
+## Prompt and execution flow
+
+1. The BMS master prompt in `agent_core.py` classifies the request and delegates only to relevant telemetry, hazard, security, or memory tools.
+2. The voltage, current/thermal, and general telemetry specialists use separate role prompts in `llm_engine.py`; these narrow each SQL task while keeping the supplied database schema authoritative.
+3. Generated SQL is validated as read-only and against known tables. If validation fails, the selected model gets one correction attempt; a second failure is reported rather than executed.
+4. The response is grounded in tool/query results. Firewall actions are dry-run proposals, not applied changes.
+
 ---
 
 ## ⚙️ Prerequisites & Environment Setup

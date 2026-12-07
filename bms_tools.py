@@ -6,6 +6,7 @@ Optimized for selectable Ollama models & native tool calling (Zero Ambiguity & H
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -234,29 +235,46 @@ def diagnose_equipment_hazards(
     latest = data[0]
     anomalies = []
     health_score = 100
+    unavailable_metrics = []
 
-    temp = float(latest.get("vitemp") or 0)
-    if temp > 60.0:
-        health_score -= 35
-        anomalies.append({
-            "hazard": "THERMAL OVERHEAT HAZARD",
-            "severity": "CRITICAL",
-            "metric": f"vitemp = {temp}°C",
-            "threshold": "> 60.0°C",
-            "impact": "Severe risk of insulation breakdown, component damage, or electrical panel fire."
-        })
-    elif temp > 50.0:
-        health_score -= 10
-        anomalies.append({
-            "hazard": "ELEVATED TEMPERATURE",
-            "severity": "MODERATE",
-            "metric": f"vitemp = {temp}°C",
-            "threshold": "> 50.0°C",
-            "impact": "Operating temperature higher than normal. Check enclosure ventilation."
-        })
+    def numeric_metric(column: str, zero_is_missing: bool = False) -> Optional[float]:
+        value = latest.get(column)
+        if value is None:
+            unavailable_metrics.append(column)
+            return None
+        try:
+            numeric_value = float(value)
+        except (TypeError, ValueError):
+            unavailable_metrics.append(column)
+            return None
+        if not math.isfinite(numeric_value) or (zero_is_missing and numeric_value == 0):
+            unavailable_metrics.append(column)
+            return None
+        return numeric_value
 
-    imbalance = float(latest.get("vicurrentimbalance") or 0)
-    if imbalance > 10.0:
+    temp = numeric_metric("vitemp")
+    if temp is not None:
+        if temp > 60.0:
+            health_score -= 35
+            anomalies.append({
+                "hazard": "THERMAL OVERHEAT HAZARD",
+                "severity": "CRITICAL",
+                "metric": f"vitemp = {temp}°C",
+                "threshold": "> 60.0°C",
+                "impact": "Severe risk of insulation breakdown, component damage, or electrical panel fire."
+            })
+        elif temp > 50.0:
+            health_score -= 10
+            anomalies.append({
+                "hazard": "ELEVATED TEMPERATURE",
+                "severity": "MODERATE",
+                "metric": f"vitemp = {temp}°C",
+                "threshold": "> 50.0°C",
+                "impact": "Operating temperature higher than normal. Check enclosure ventilation."
+            })
+
+    imbalance = numeric_metric("vicurrentimbalance")
+    if imbalance is not None and imbalance > 10.0:
         health_score -= 30
         anomalies.append({
             "hazard": "PHASE CURRENT IMBALANCE",
@@ -267,8 +285,10 @@ def diagnose_equipment_hazards(
         })
 
     for phase, col in [("R-Phase", "virv"), ("Y-Phase", "viyv"), ("B-Phase", "vibv")]:
-        v = float(latest.get(col) or 0)
-        if v < 210.0 and v > 0:
+        v = numeric_metric(col, zero_is_missing=True)
+        if v is None:
+            continue
+        if v < 210.0:
             health_score -= 15
             anomalies.append({
                 "hazard": f"{phase} VOLTAGE SAG",
@@ -287,8 +307,8 @@ def diagnose_equipment_hazards(
                 "impact": "Overvoltage condition. Risk of dielectric damage to sensitive electronics."
             })
 
-    vinv = float(latest.get("vinv") or 0)
-    if vinv > 15.0:
+    vinv = numeric_metric("vinv")
+    if vinv is not None and vinv > 15.0:
         health_score -= 20
         anomalies.append({
             "hazard": "HIGH NEUTRAL-TO-EARTH POTENTIAL",
@@ -298,8 +318,8 @@ def diagnose_equipment_hazards(
             "impact": "Floating neutral or ground impedance fault. Shock hazard and erratic sensor readings."
         })
 
-    batt = float(latest.get("vibattery") or 0)
-    if batt < 3.4 and batt > 0:
+    batt = numeric_metric("vibattery", zero_is_missing=True)
+    if batt is not None and batt < 3.4:
         health_score -= 10
         anomalies.append({
             "hazard": "LOW SENSOR BATTERY",
@@ -310,7 +330,13 @@ def diagnose_equipment_hazards(
         })
 
     health_score = max(0, health_score)
-    if health_score >= 85:
+    if unavailable_metrics:
+        health_score = None
+        if anomalies:
+            overall_status = "HAZARD DETECTED - INCOMPLETE DATA"
+        else:
+            overall_status = "INCOMPLETE DATA"
+    elif health_score >= 85:
         overall_status = "HEALTHY / OPTIMAL"
     elif health_score >= 60:
         overall_status = "WARNING - MAINTENANCE REQUIRED"
@@ -326,6 +352,7 @@ def diagnose_equipment_hazards(
         "reading_time": latest.get("reading_time"),
         "total_anomalies": len(anomalies),
         "anomalies": anomalies,
+        "unavailable_metrics": unavailable_metrics,
         "latest_snapshot": {
             "vitemp": temp,
             "vicurrentimbalance": imbalance,

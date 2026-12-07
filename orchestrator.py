@@ -1,7 +1,13 @@
 import json
+import os
 import subprocess
 import sys
 import re
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 class MCPProcessClient:
     def __init__(self, script_name):
@@ -11,7 +17,7 @@ class MCPProcessClient:
     def _ensure_process(self):
         if self.process is None or self.process.poll() is not None:
             self.process = subprocess.Popen(
-                [sys.executable, "-u", self.script_name],
+                [sys.executable, "-u", os.path.join(SCRIPT_DIR, self.script_name)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -31,9 +37,21 @@ class MCPProcessClient:
         self.process.stdin.write(json_str)
         self.process.stdin.flush()
         response_line = self.process.stdout.readline()
-        if response_line:
-            return json.loads(response_line)
-        return {}
+        if not response_line:
+            raise RuntimeError(
+                f"MCP agent '{self.script_name}' exited without returning a response."
+            )
+        try:
+            response = json.loads(response_line)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                f"MCP agent '{self.script_name}' returned invalid JSON."
+            ) from error
+        if response.get("error"):
+            raise RuntimeError(
+                f"MCP agent '{self.script_name}' failed: {response['error']}"
+            )
+        return response
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -50,17 +68,73 @@ class AgentOrchestrator:
         self.volt_client = MCPProcessClient("voltage_mcp_server.py")
         self.curr_client = MCPProcessClient("current_energy_mcp_server.py")
 
+    @staticmethod
+    def _call_specialist(client, tool_name, arguments):
+        try:
+            response = client.send_request(
+                "tools/call",
+                {"name": tool_name, "arguments": arguments},
+            )
+            content_items = response.get("result", {}).get("content", [])
+            for item in content_items:
+                if item.get("type") == "text":
+                    return item.get("text", "")
+            return json.dumps({
+                "status": "error",
+                "message": f"Specialist '{tool_name}' returned no text result.",
+            })
+        except Exception as error:
+            return json.dumps({
+                "status": "error",
+                "message": f"Specialist '{tool_name}' failed: {error}",
+            })
+
     def execute_combined_task(
         self,
         prompt,
-        host="121.242.232.215",
-        port=3306,
-        user="intern01",
-        db_password="Intern01@Rouser#2026",
-        db_name="sunandjay"
+        host=None,
+        port=None,
+        user=None,
+        db_password=None,
+        db_name=None
     ):
         results = {}
         q_lower = prompt.lower()
+        telemetry_prompt = prompt.strip()
+        db_params = {
+            "host": host or os.getenv("DB_HOST", ""),
+            "port": int(port or os.getenv("DB_PORT", "3306")),
+            "user": user or os.getenv("DB_USER", ""),
+            "password": db_password if db_password is not None else os.getenv("DB_PASSWORD", ""),
+            "database": db_name or os.getenv("DB_NAME", ""),
+        }
+        generic_telemetry = any(
+            phrase in q_lower for phrase in ["telemetry", "sensor reading", "sensor readings"]
+        )
+        voltage_requested = generic_telemetry or any(
+            k in q_lower for k in ["voltage", "virv", "viyv", "vibv", "vinv", "battery"]
+        )
+        current_requested = generic_telemetry or any(
+            k in q_lower
+            for k in [
+                "current", "viri", "viyi", "vibi", "imbalance", "temp", "thermal",
+                "energy", "power", "kwh",
+            ]
+        )
+        if voltage_requested or current_requested:
+            missing_db_settings = [
+                name for name, value in (
+                    ("DB_HOST", db_params["host"]),
+                    ("DB_USER", db_params["user"]),
+                    ("DB_NAME", db_params["database"]),
+                )
+                if not value
+            ]
+            if missing_db_settings:
+                raise RuntimeError(
+                    "Configure " + ", ".join(missing_db_settings)
+                    + " in the environment or pass the database settings to execute_combined_task."
+                )
 
         # Named protocol to port mapping for automatic recognition
         protocol_ports = {
@@ -100,11 +174,11 @@ class AgentOrchestrator:
         ]
 
         if port_num is not None:
-            res = self.sec_client.send_request("tools/call", {
-                "name": "check_port_risk",
-                "arguments": {"port": port_num, "query": prompt}
-            })
-            content = res.get("result", {}).get("content", [{}])[0].get("text", "")
+            content = self._call_specialist(
+                self.sec_client,
+                "check_port_risk",
+                {"port": port_num, "query": prompt},
+            )
             results["security_agent"] = content
         elif any(k in q_lower for k in security_keywords):
             if any(k in q_lower for k in ["block", "propose", "deny", "drop", "allow"]):
@@ -120,43 +194,35 @@ class AgentOrchestrator:
             else:
                 tool_name = "inspect_network"
 
-            res = self.sec_client.send_request("tools/call", {
-                "name": tool_name,
-                "arguments": {"query": prompt, "search": prompt}
-            })
-            content = res.get("result", {}).get("content", [{}])[0].get("text", "")
+            content = self._call_specialist(
+                self.sec_client,
+                tool_name,
+                {"query": prompt, "search": prompt},
+            )
             results["security_agent"] = content
 
-        # 2. Route to Voltage Agent
-        if any(k in q_lower for k in ["voltage", "virv", "viyv", "vibv", "vinv", "phase voltage"]):
-            res = self.volt_client.send_request("tools/call", {
-                "name": "query_voltage_metrics",
-                "arguments": {
-                    "natural_prompt": telemetry_prompt or "Show latest phase voltages",
-                    "host": host,
-                    "port": port,
-                    "user": user,
-                    "password": db_password,
-                    "database": db_name
-                }
-            })
-            content = res.get("result", {}).get("content", [{}])[0].get("text", "")
+        # 2. Route voltage requests to the voltage specialist.
+        if voltage_requested:
+            content = self._call_specialist(
+                self.volt_client,
+                "query_voltage_metrics",
+                {
+                    "natural_prompt": telemetry_prompt,
+                    **db_params,
+                },
+            )
             results["voltage_agent"] = content
 
-        # 3. Route to Current & Thermal Agent
-        if any(k in q_lower for k in ["current", "viri", "viyi", "vibi", "imbalance", "temp", "thermal", "energy"]):
-            res = self.curr_client.send_request("tools/call", {
-                "name": "query_current_energy",
-                "arguments": {
-                    "natural_prompt": telemetry_prompt or "Show latest current and thermal readings",
-                    "host": host,
-                    "port": port,
-                    "user": user,
-                    "password": db_password,
-                    "database": db_name
-                }
-            })
-            content = res.get("result", {}).get("content", [{}])[0].get("text", "")
+        # 3. Route current, energy, and thermal requests to their specialist.
+        if current_requested:
+            content = self._call_specialist(
+                self.curr_client,
+                "query_current_energy",
+                {
+                    "natural_prompt": telemetry_prompt,
+                    **db_params,
+                },
+            )
             results["current_thermal_agent"] = content
 
         return json.dumps(results, indent=2)
@@ -203,9 +269,11 @@ def format_mcp_summary(raw_json_str: str) -> str:
                 lines.append(f"   ├─ Y-Phase Voltage (viyv) : {record.get('viyv')} V")
                 lines.append(f"   ├─ B-Phase Voltage (vibv) : {record.get('vibv')} V")
                 lines.append(f"   ├─ Neutral Voltage (vinv) : {record.get('vinv')} V")
-                lines.append(f"   └─ Sensor Battery Voltage : {record.get('vibattery')}%")
+                lines.append(f"   └─ Sensor Battery Voltage : {record.get('vibattery')} V")
             else:
-                lines.append("   └─ Status: No voltage records returned.")
+                lines.append(
+                    f"   └─ Status: {volt_resp.get('message', 'No voltage records returned.')}"
+                )
         except Exception:
             lines.append(f"   └─ Raw Output: {data['voltage_agent']}")
         lines.append("")
@@ -223,7 +291,9 @@ def format_mcp_summary(raw_json_str: str) -> str:
                 lines.append(f"   ├─ Current Imbalance      : {record.get('vicurrentimbalance')}%")
                 lines.append(f"   └─ Enclosure Temperature  : {record.get('vitemp')} °C")
             else:
-                lines.append("   └─ Status: No current/thermal records returned.")
+                lines.append(
+                    f"   └─ Status: {curr_resp.get('message', 'No current/thermal records returned.')}"
+                )
         except Exception:
             lines.append(f"   └─ Raw Output: {data['current_thermal_agent']}")
         lines.append("")
@@ -237,16 +307,9 @@ if __name__ == "__main__":
     orchestrator = AgentOrchestrator()
     sample_prompt = "Check if port 3306 is risky, get latest phase voltages, and check current thermal readings."
     
-    print("--- Sending Combined Multi-Agent Prompt to MCP Orchestrator ---")
-    output = orchestrator.execute_combined_task(
-        prompt=sample_prompt,
-        host="121.242.232.215",
-        port=3306,
-        user="intern01",
-        db_password="Intern01@Rouser#2026",
-        db_name="sunandjay"
-    )
-    
-    # Print formatted summary dashboard in terminal
-    print(format_mcp_summary(output))
-    orchestrator.close()
+    try:
+        print("--- Sending Combined Multi-Agent Prompt to MCP Orchestrator ---")
+        output = orchestrator.execute_combined_task(prompt=sample_prompt)
+        print(format_mcp_summary(output))
+    finally:
+        orchestrator.close()
