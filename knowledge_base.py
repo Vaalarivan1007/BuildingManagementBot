@@ -24,7 +24,7 @@ load_dotenv()
 # Custom local imports MUST come AFTER st.set_page_config()
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql, ValidationError
-from llm_engine import DEFAULT_MODEL_NAME, MODEL_OPTIONS, LLMEngine
+from llm_engine import LLMEngine, MODEL_LABEL
 
 DB_MEMORY_FILE = "db_history.json"
 BOOKMARKS_FILE = "categorized_bookmarks.json"
@@ -331,8 +331,8 @@ if "pending_query" not in st.session_state:
     st.session_state["pending_query"] = None
 
 @st.cache_resource(show_spinner="Initializing AI Engine...")
-def get_llm(model_name: str = DEFAULT_MODEL_NAME):
-    engine = LLMEngine(model_name=model_name)
+def get_llm():
+    engine = LLMEngine()
     engine.load()
     return engine
 
@@ -473,17 +473,9 @@ def build_master_chart(question: str, df: pd.DataFrame):
 # 8. SIDEBAR CONTROLS, LOGS & EXPORTS
 # ==========================================
 with st.sidebar:
-    model_names = list(MODEL_OPTIONS.values())
-    model_labels = {model_name: label for label, model_name in MODEL_OPTIONS.items()}
-    configured_model = DEFAULT_MODEL_NAME if DEFAULT_MODEL_NAME in model_names else model_names[0]
-    st.selectbox(
-        "🧠 Building Management AI Model",
-        options=model_names,
-        format_func=lambda model_name: model_labels[model_name],
-        index=model_names.index(configured_model),
-        key="bms_model_name",
-    )
-    st.caption("DeepSeek requires `ollama pull deepseek-r1:8b`.")
+    st.markdown("### 🧠 BMS Dual-Agent")
+    st.caption(MODEL_LABEL)
+    st.caption("DeepSeek plans and calls tools; Qwen generates and validates telemetry SQL.")
     st.divider()
 
     st.markdown("### 🔌 Database Connection")
@@ -680,7 +672,7 @@ def run_pipeline(question: str):
         
         status.update(label="🔍 Reading persistent memory & database schema...", state="running")
         st.write("• Checking train_db memories and building schema...")
-        llm = get_llm(st.session_state["bms_model_name"])
+        llm = get_llm()
         
         train_db_memory = load_all_memories()
         full_prompt = f"{question}\n\n{BUILDING_MANAGEMENT_MASTER_PROMPT}\n\n{train_db_memory}"

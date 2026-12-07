@@ -50,6 +50,11 @@ DEEPSEEK_ROUTING_INSTRUCTIONS = """DeepSeek execution contract:
 - Do not substitute narrative guesses for tool results, and do not expose internal reasoning or JSON in user-facing text.
 """
 
+TELEMETRY_SQL_SPECIALIST_PROMPT = """You are the Qwen SQL specialist for Building Management telemetry.
+Use only the supplied live schema to produce a read-only query that answers the requested measurement question.
+Preserve device, metric, time range, and ordering constraints. Never invent tables or columns.
+Return only SQL; Python validates it against the schema before execution."""
+
 class AgentExecutionResult:
     def __init__(
         self,
@@ -72,11 +77,13 @@ class BMSAgent:
     def __init__(
         self,
         model_name: str = "qwen2.5-coder:7b",
-        host: str = "http://localhost:11434"
+        host: str = "http://localhost:11434",
+        sql_engine: Optional[Any] = None,
     ):
         self.model_name = model_name
         self.host = host
         self.client = ollama.Client(host=host)
+        self.sql_engine = sql_engine
 
     def load(self) -> BMSAgent:
         """Confirms Ollama reachability and checks model availability."""
@@ -99,44 +106,156 @@ class BMSAgent:
         Extracts tool calls if the model emitted JSON or agent definitions in message content
         instead of populating Ollama's tool_calls structure.
         """
-        extracted = []
         if not raw_text or not isinstance(raw_text, str):
-            return extracted
+            return []
 
-        pos = 0
-        while pos < len(raw_text):
-            idx = raw_text.find('{"name"', pos)
-            if idx == -1:
-                idx = raw_text.find('{ "name"', pos)
-            if idx == -1:
-                break
+        text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
+        candidates = re.findall(r"```(?:json)?\s*(.*?)```", text, flags=re.IGNORECASE | re.DOTALL)
+        candidates.append(text)
+        parsed_objects = []
 
-            brace_count = 0
-            end_idx = idx
-            for i in range(idx, len(raw_text)):
-                if raw_text[i] == '{':
-                    brace_count += 1
-                elif raw_text[i] == '}':
-                    brace_count -= 1
-                    if brace_count == 0:
-                        end_idx = i + 1
-                        break
-
-            chunk = raw_text[idx:end_idx]
-            pos = end_idx if end_idx > idx else idx + 1
+        for candidate in candidates:
             try:
-                data = json.loads(chunk)
-                if isinstance(data, dict) and "name" in data:
-                    extracted.append({
-                        "function": {
-                            "name": data.get("name"),
-                            "arguments": data.get("arguments", {})
-                        }
-                    })
-            except Exception:
+                parsed = json.loads(candidate.strip())
+                if isinstance(parsed, dict):
+                    parsed_objects.append(parsed)
+                elif isinstance(parsed, list):
+                    parsed_objects.extend(item for item in parsed if isinstance(item, dict))
+                continue
+            except json.JSONDecodeError:
                 pass
 
-        return extracted
+            start = None
+            depth = 0
+            in_string = False
+            escaped = False
+            for index, character in enumerate(candidate):
+                if in_string:
+                    if escaped:
+                        escaped = False
+                    elif character == "\\":
+                        escaped = True
+                    elif character == '"':
+                        in_string = False
+                    continue
+                if character == '"':
+                    in_string = True
+                elif character == "{":
+                    if depth == 0:
+                        start = index
+                    depth += 1
+                elif character == "}" and depth:
+                    depth -= 1
+                    if depth == 0 and start is not None:
+                        try:
+                            parsed = json.loads(candidate[start:index + 1])
+                            if isinstance(parsed, dict):
+                                parsed_objects.append(parsed)
+                        except json.JSONDecodeError:
+                            pass
+                        start = None
+
+        candidates_calls = []
+        for data in parsed_objects:
+            function = data.get("function")
+            if isinstance(function, dict):
+                name = function.get("name")
+                arguments = function.get("arguments", {})
+            else:
+                name = data.get("name") or data.get("tool")
+                arguments = data.get("arguments") or data.get("parameters") or {}
+                if isinstance(arguments, dict):
+                    properties = self._tool_properties().get(name, {})
+                    for key in properties:
+                        if key in data and key not in arguments:
+                            arguments[key] = data[key]
+            candidates_calls.append({
+                "function": {"name": name, "arguments": arguments}
+            })
+
+        return self._normalize_tool_calls(candidates_calls)
+
+    @staticmethod
+    def _tool_properties() -> Dict[str, Dict[str, Any]]:
+        return {
+            tool["function"]["name"]: tool["function"]["parameters"].get("properties", {})
+            for tool in TOOLS_SCHEMA
+        }
+
+    def _normalize_tool_calls(
+        self,
+        tool_calls: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        properties_by_tool = self._tool_properties()
+        required_by_tool = {
+            tool["function"]["name"]: tool["function"]["parameters"].get("required", [])
+            for tool in TOOLS_SCHEMA
+        }
+        normalized = []
+        seen_calls = set()
+
+        for call in tool_calls:
+            function = call.get("function", {}) if isinstance(call, dict) else {}
+            name = function.get("name")
+            properties = properties_by_tool.get(name)
+            if properties is None:
+                continue
+
+            arguments = function.get("arguments", {})
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError:
+                    continue
+            if not isinstance(arguments, dict):
+                continue
+
+            clean_arguments = {}
+            invalid_argument = False
+            for key, value in arguments.items():
+                definition = properties.get(key)
+                if definition is None:
+                    continue
+                expected_type = definition.get("type")
+                if expected_type == "integer":
+                    if isinstance(value, bool):
+                        invalid_argument = True
+                        break
+                    try:
+                        value = int(value)
+                    except (TypeError, ValueError):
+                        invalid_argument = True
+                        break
+                    if key == "target_port" and not 1 <= value <= 65535:
+                        invalid_argument = True
+                        break
+                    if key in {"vineid", "lookback_records", "limit"} and value < 1:
+                        invalid_argument = True
+                        break
+                    if key in {"lookback_records", "limit"}:
+                        value = min(value, 500)
+                elif expected_type == "boolean":
+                    if not isinstance(value, bool):
+                        invalid_argument = True
+                        break
+                elif expected_type == "string" and not isinstance(value, str):
+                    invalid_argument = True
+                    break
+                clean_arguments[key] = value
+
+            if invalid_argument or any(
+                key not in clean_arguments for key in required_by_tool[name]
+            ):
+                continue
+            call_key = (name, json.dumps(clean_arguments, sort_keys=True))
+            if call_key in seen_calls:
+                continue
+            seen_calls.add(call_key)
+            normalized.append({
+                "function": {"name": name, "arguments": clean_arguments}
+            })
+
+        return normalized
 
     def run(
         self,
@@ -185,9 +304,16 @@ class BMSAgent:
                 options={"temperature": 0.1, "num_predict": 400}
             )
             msg = response.get("message", {})
+            if hasattr(msg, "model_dump"):
+                msg = msg.model_dump()
+            elif not isinstance(msg, dict):
+                msg = {
+                    "content": getattr(msg, "content", ""),
+                    "tool_calls": getattr(msg, "tool_calls", []),
+                }
             content = msg.get("content", "").strip()
             content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-            tool_calls = msg.get("tool_calls") or []
+            tool_calls = self._normalize_tool_calls(msg.get("tool_calls") or [])
         except Exception:
             tool_planning_failed = True
 
@@ -313,7 +439,30 @@ class BMSAgent:
                 except Exception:
                     t_args = {}
 
-            t_res = execute_tool(t_name, t_args, context=context)
+            if (
+                t_name == "query_telemetry"
+                and self.sql_engine is not None
+                and context.get("reader")
+                and context.get("schema_text")
+                and context.get("tables")
+            ):
+                try:
+                    t_args["sql_query"] = self.sql_engine.generate_validated_sql(
+                        question=t_args.get("natural_request", prompt),
+                        schema_text=context["schema_text"],
+                        known_tables=context["tables"],
+                        history=history,
+                        specialist_prompt=TELEMETRY_SQL_SPECIALIST_PROMPT,
+                    )
+                except Exception as error:
+                    t_res = {
+                        "status": "error",
+                        "message": f"Qwen SQL specialist failed: {error}",
+                    }
+                else:
+                    t_res = execute_tool(t_name, t_args, context=context)
+            else:
+                t_res = execute_tool(t_name, t_args, context=context)
 
             executed_tool_calls.append({
                 "tool": t_name,

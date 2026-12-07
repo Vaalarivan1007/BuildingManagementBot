@@ -50,7 +50,7 @@ v                        JSON-RPC (stdio)                          v
 
 1. The BMS master prompt in `agent_core.py` classifies the request and delegates only to relevant telemetry, hazard, security, or memory tools.
 2. The voltage, current/thermal, and general telemetry specialists use separate role prompts in `llm_engine.py`; these narrow each SQL task while keeping the supplied database schema authoritative.
-3. Generated SQL is validated as read-only and against known tables. If validation fails, the selected model gets one correction attempt; a second failure is reported rather than executed.
+3. Qwen-generated SQL is validated as read-only and against known tables. If validation fails, Qwen gets one correction attempt; a second failure is reported rather than executed.
 4. The response is grounded in tool/query results. Firewall actions are dry-run proposals, not applied changes.
 
 ---
@@ -60,7 +60,7 @@ v                        JSON-RPC (stdio)                          v
 ### 1. System Dependencies (Ubuntu / Linux)
 Install Python 3, virtual environment tools, and system libraries required for local LLM orchestration and database connectivity:
 
-The Building Management apps let you select Qwen 2.5 Coder or DeepSeek R1 in the sidebar. The selection applies to this project only; the separate `RAILWAY_chatBot` keeps its own model configuration. For MCP/headless Building Management processes, set `BMS_LLM_MODEL` to `qwen2.5-coder:7b` or `deepseek-r1:8b` (defaults to Qwen).
+The Building Management apps use both local models together: DeepSeek R1 classifies requests and makes native tool calls, then Qwen 2.5 Coder generates schema-grounded SQL for telemetry tools. The sidebar displays this fixed dual-agent setup instead of offering a single-model choice. Configure the models with `BMS_PLANNER_MODEL` and `BMS_SQL_MODEL`; defaults are `deepseek-r1:8b` and `qwen2.5-coder:7b`. This configuration is BMS-specific; `RAILWAY_chatBot` is unchanged.
 
 ```bash
 sudo apt update && sudo apt install -y python3 python3-pip python3-venv git curl
@@ -68,12 +68,12 @@ sudo apt update && sudo apt install -y python3 python3-pip python3-venv git curl
 # Install Ollama service
 curl -fsSL [https://ollama.com/install.sh](https://ollama.com/install.sh) | sh
 
-# Download the default Building Management model
-ollama pull qwen2.5-coder:7b
-
-# Optional: download DeepSeek for the Building Management model selector
+# Download both models used by the Building Management dual-agent workflow
 ollama pull deepseek-r1:8b
+ollama pull qwen2.5-coder:7b
 
 # Verify active local models
 ollama list
 ```
+
+For headless BMS/MCP services, set `BMS_PLANNER_MODEL=deepseek-r1:8b` and `BMS_SQL_MODEL=qwen2.5-coder:7b` in the environment (or `.env`). The legacy `BMS_LLM_MODEL` setting is still accepted as a fallback for the SQL model.

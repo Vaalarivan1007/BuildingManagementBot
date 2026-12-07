@@ -31,7 +31,7 @@ load_dotenv()
 
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql, ValidationError
-from llm_engine import DEFAULT_MODEL_NAME, MODEL_OPTIONS, LLMEngine
+from llm_engine import LLMEngine, MODEL_LABEL
 import bms_tools
 from agent_core import BMSAgent
 
@@ -429,8 +429,8 @@ if "last_developed_qa" not in st.session_state:
     st.session_state["last_developed_qa"] = None
 
 @st.cache_resource(show_spinner="Initializing AI Engine...")
-def get_llm(model_name: str = DEFAULT_MODEL_NAME):
-    engine = LLMEngine(model_name=model_name)
+def get_llm():
+    engine = LLMEngine()
     engine.load()
     return engine
 
@@ -566,17 +566,9 @@ def build_master_chart(question: str, df: pd.DataFrame):
 # 8. SIDEBAR CONTROLS, LOGS & EXPORTS
 # -----------------------------------------------------------------------------
 with st.sidebar:
-    model_names = list(MODEL_OPTIONS.values())
-    model_labels = {model_name: label for label, model_name in MODEL_OPTIONS.items()}
-    configured_model = DEFAULT_MODEL_NAME if DEFAULT_MODEL_NAME in model_names else model_names[0]
-    st.selectbox(
-        "🧠 Building Management AI Model",
-        options=model_names,
-        format_func=lambda model_name: model_labels[model_name],
-        index=model_names.index(configured_model),
-        key="bms_model_name",
-    )
-    st.caption("DeepSeek requires `ollama pull deepseek-r1:8b`.")
+    st.markdown("### 🧠 BMS Dual-Agent")
+    st.caption(MODEL_LABEL)
+    st.caption("DeepSeek plans and calls tools; Qwen generates and validates telemetry SQL.")
     st.divider()
 
     st.markdown("### 🔌 Database Connection")
@@ -774,7 +766,7 @@ def run_pipeline(question: str):
 
     with st.spinner("🤖 Analyzing building telemetry and evaluating security policies..."):
         try:
-            llm = get_llm(st.session_state["bms_model_name"])
+            llm = get_llm()
             agent_res = llm.run_agent(
                 question=question,
                 history=st.session_state["messages"],

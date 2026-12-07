@@ -5,11 +5,13 @@ import ollama
 
 MODEL_NAME = "qwen2.5-coder:7b"
 DEEPSEEK_MODEL_NAME = "deepseek-r1:8b"
-MODEL_OPTIONS = {
-    "Qwen 2.5 Coder (qwen2.5-coder:7b)": MODEL_NAME,
-    "DeepSeek R1 (deepseek-r1:8b)": DEEPSEEK_MODEL_NAME,
-}
-DEFAULT_MODEL_NAME = os.getenv("BMS_LLM_MODEL", MODEL_NAME)
+PLANNER_MODEL_NAME = os.getenv("BMS_PLANNER_MODEL", DEEPSEEK_MODEL_NAME)
+SQL_MODEL_NAME = os.getenv(
+    "BMS_SQL_MODEL",
+    os.getenv("BMS_LLM_MODEL", MODEL_NAME),
+)
+DEFAULT_MODEL_NAME = SQL_MODEL_NAME
+MODEL_LABEL = f"DeepSeek planner ({PLANNER_MODEL_NAME}) + Qwen SQL specialist ({SQL_MODEL_NAME})"
 
 # 1. System Prompt for SQL Generation
 SQL_SYSTEM_PROMPT = """You are a MySQL database expert for a Building Electrical Telemetry system.
@@ -69,11 +71,21 @@ from agent_core import BMSAgent, AgentExecutionResult
 from sql_validator import ValidationError, validate_sql
 
 class LLMEngine:
-    def __init__(self, model_name: str | None = None, host: str | None = None):
-        self.model_name = model_name or DEFAULT_MODEL_NAME
+    def __init__(
+        self,
+        model_name: str | None = None,
+        host: str | None = None,
+        planner_model_name: str | None = None,
+    ):
+        self.model_name = model_name or SQL_MODEL_NAME
+        self.planner_model_name = planner_model_name or PLANNER_MODEL_NAME
         self.host = host or os.getenv("OLLAMA_HOST", "http://localhost:11434")
         self.client = ollama.Client(host=self.host)
-        self.agent = BMSAgent(model_name=self.model_name, host=self.host)
+        self.agent = BMSAgent(
+            model_name=self.planner_model_name,
+            host=self.host,
+            sql_engine=self,
+        )
 
     def load(self) -> LLMEngine:
         """
@@ -88,10 +100,18 @@ class LLMEngine:
                 "Is Ollama installed and running? Try running: `ollama serve`"
             ) from e
 
-        if not any(self.model_name in n for n in names):
+        required_models = {
+            self.planner_model_name,
+            self.model_name,
+        }
+        missing_models = sorted(
+            model for model in required_models
+            if not any(model in name for name in names)
+        )
+        if missing_models:
             raise RuntimeError(
-                f"Model '{self.model_name}' not found in Ollama. "
-                f"Run: `ollama pull {self.model_name}` first. "
+                f"Required BMS model(s) not found in Ollama: {missing_models}. "
+                f"Run: `ollama pull <model>` for each missing model. "
                 f"Models currently available: {names}"
             )
         self.agent.load()
