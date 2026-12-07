@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 agent_core.py - Autonomous BMS Master Agent with Smart Human Synthesis
-Powered by Qwen 2.5 Coder via Ollama (Zero Latency Overhead & Deterministic Dispatch).
+Powered by a selectable local Ollama model with deterministic tool dispatch.
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ class BMSAgent:
 
         messages.append({"role": "user", "content": prompt})
 
-        # 1. Ask Qwen 2.5 Coder to decide tools
+        # 1. Ask the selected model to decide which tools are needed
         content = ""
         tool_calls: List[Dict[str, Any]] = []
         try:
@@ -163,6 +163,7 @@ class BMSAgent:
             )
             msg = response.get("message", {})
             content = msg.get("content", "").strip()
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
             tool_calls = msg.get("tool_calls") or []
         except Exception as e:
             # If Ollama connection fails, we gracefully fall back to local intent router

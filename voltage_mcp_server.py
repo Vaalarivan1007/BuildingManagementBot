@@ -1,5 +1,9 @@
 import sys
 import json
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from decimal import Decimal
 import pandas as pd
 from schema_reader import SchemaReader
@@ -56,7 +60,9 @@ def handle_request(request):
                 tables = reader.get_tables()
 
                 llm = get_engine()
-                raw_sql = llm.generate_sql(natural_prompt, schema_text, history=[])
+                raw_sql = llm.generate_validated_sql(
+                    natural_prompt, schema_text, tables, history=[]
+                )
                 clean_sql = validate_sql(raw_sql, tables)
                 pretty_sql = format_sql(clean_sql)
 

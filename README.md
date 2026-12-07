@@ -53,14 +53,20 @@ v                        JSON-RPC (stdio)                          v
 ### 1. System Dependencies (Ubuntu / Linux)
 Install Python 3, virtual environment tools, and system libraries required for local LLM orchestration and database connectivity:
 
+The Building Management apps let you select Qwen 2.5 Coder or DeepSeek R1 in the sidebar. The selection applies to this project only; the separate `RAILWAY_chatBot` keeps its own model configuration. For MCP/headless Building Management processes, set `BMS_LLM_MODEL` to `qwen2.5-coder:7b` or `deepseek-r1:8b` (defaults to Qwen).
+
 ```bash
 sudo apt update && sudo apt install -y python3 python3-pip python3-venv git curl
 
 # Install Ollama service
 curl -fsSL [https://ollama.com/install.sh](https://ollama.com/install.sh) | sh
 
-# Download the required model
+# Download the default Building Management model
 ollama pull qwen2.5-coder:7b
+
+# Optional: download DeepSeek for the Building Management model selector
+ollama pull deepseek-r1:8b
 
 # Verify active local models
 ollama list
+```

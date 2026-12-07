@@ -1,6 +1,6 @@
 """
 bms_tools.py - Streamlined 4-Tool Catalog for Building Management System (BMS)
-Optimized for Qwen 2.5 Coder & Ollama Native Tool Calling (Zero Ambiguity & High Speed).
+Optimized for selectable Ollama models & native tool calling (Zero Ambiguity & High Speed).
 """
 
 from __future__ import annotations
