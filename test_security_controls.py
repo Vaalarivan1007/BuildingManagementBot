@@ -29,7 +29,10 @@ class AccessControlTests(unittest.TestCase):
         }
         app.run()
         self.assertFalse(app.exception)
+        login_heading = "## ⚡ Building Management AI Portal — Login"
+        self.assertEqual(app.markdown[0].value, login_heading)
         self.assertEqual([field.label for field in app.text_input], ["Username", "Password"])
+        self.assertEqual(app.button[0].label, "Log in")
         self.assertFalse(app.tabs)
 
         def sign_in(user, supplied_password):
@@ -44,8 +47,9 @@ class AccessControlTests(unittest.TestCase):
         sign_in("operator", password)
         self.assertEqual(app.title[0].value, "Building telemetry")
         self.assertFalse(app.tabs)
-        next(button for button in app.sidebar.button if button.label == "Sign out").click().run()
-        self.assertEqual(app.title[0].value, "Sign in to Building Management")
+        self.assertIn("👤 Operator: **operator**", [item.value for item in app.sidebar.markdown])
+        next(button for button in app.sidebar.button if button.label == "🚪 Log out").click().run()
+        self.assertEqual(app.markdown[0].value, login_heading)
 
         sign_in("owner", password)
         self.assertFalse(app.exception)

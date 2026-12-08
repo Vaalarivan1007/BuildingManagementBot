@@ -62,20 +62,23 @@ def require_access(*, admin_only=False):
         account = accounts.get(username, {})
         role = account.get("role")
         if role in ROLES and time.monotonic() < expiration and account.get("password_hash") == signed_in_hash:
-            if st.sidebar.button("Sign out"):
+            st.sidebar.markdown(f"👤 Operator: **{username}**")
+            if st.sidebar.button("🚪 Log out", use_container_width=True):
                 st.session_state.clear()
                 st.rerun()
+            st.sidebar.divider()
             if admin_only and role != "admin":
                 st.error("This account does not have access.")
                 st.stop()
             return role
         st.session_state.clear()
 
-    st.title("Sign in to Building Management")
+    st.markdown("## ⚡ Building Management AI Portal — Login")
+    st.caption("Please enter your authorized control room credentials to access the Building Management dashboard.")
     with st.form("bms_sign_in", clear_on_submit=True):
         username = st.text_input("Username", max_chars=128).strip()
         password = st.text_input("Password", type="password", max_chars=256)
-        submitted = st.form_submit_button("Sign in", type="primary")
+        submitted = st.form_submit_button("Log in", use_container_width=True)
     if submitted:
         if not accounts:
             st.error("Sign-in is unavailable. Contact the administrator.")
