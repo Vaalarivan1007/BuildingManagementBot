@@ -16,6 +16,7 @@ st.set_page_config(
 # 2. ALL OTHER IMPORTS (STRICTLY AFTER ST.SET_PAGE_CONFIG)
 # -----------------------------------------------------------------------------
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -28,6 +29,14 @@ import weather_module as wx  # live weather predictions (separate file)
 
 from dotenv import load_dotenv
 load_dotenv()
+
+from access_control import require_access
+
+if require_access() == "viewer":
+    from viewer_telemetry import render_viewer
+
+    render_viewer()
+    st.stop()
 
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql, ValidationError
@@ -71,7 +80,6 @@ except ImportError:
     USER_PERSONAS = []
     OMCSDatabaseConnector = None
 
-DB_MEMORY_FILE = "db_history.json"
 BOOKMARKS_FILE = "categorized_bookmarks.json"
 TRAIN_DB_FILE = "train_db.sqlite"
 
@@ -365,28 +373,6 @@ def load_all_memories() -> str:
         memory_text += f"- [{cat.upper()}] {k}: {v}\n"
     return memory_text
 
-def load_db_memory() -> dict:
-    if os.path.exists(DB_MEMORY_FILE):
-        try:
-            with open(DB_MEMORY_FILE, "r") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
-
-def save_db_memory(memory: dict):
-    with open(DB_MEMORY_FILE, "w") as f:
-        json.dump(memory, f, indent=4)
-
-def record_db_usage(host, port, user, password, database):
-    memory = load_db_memory()
-    key = f"{host}:{port}/{database}"
-    memory[key] = {
-        "host": host, "port": port, "user": user, "password": password,
-        "database": database, "count": memory.get(key, {}).get("count", 0) + 1
-    }
-    save_db_memory(memory)
-
 def load_bookmarks() -> dict[str, list[str]]:
     if os.path.exists(BOOKMARKS_FILE):
         try:
@@ -436,16 +422,20 @@ def get_llm():
 
 def connect_to_db(host, port, user, password, database):
     reader = SchemaReader(host, port, user, password, database)
-    reader.connect()
-    st.session_state["reader"] = reader
-    st.session_state["schema_text"] = reader.build_schema_text()
-    st.session_state["tables"] = reader.get_tables()
-    st.session_state["db_name"] = database
-    st.session_state["schema_dict"] = reader.get_schema_dict()
-    st.session_state["db_creds"] = {
-        "host": host, "port": port, "user": user, "password": password, "database": database
-    }
-    record_db_usage(host, port, user, password, database)
+    try:
+        reader.connect()
+        schema_text = reader.build_schema_text()
+        tables = reader.get_tables()
+        schema_dict = reader.get_schema_dict()
+    except Exception:
+        reader.close()
+        raise
+    previous = st.session_state.get("reader")
+    st.session_state.update(reader=reader, schema_text=schema_text, tables=tables,
+                            db_name=database, schema_dict=schema_dict)
+    if previous:
+        previous.close()
+
 
 init_train_db()
 
@@ -572,25 +562,21 @@ with st.sidebar:
     st.divider()
 
     st.markdown("### 🔌 Database Connection")
+    if os.getenv("DB_HOST") and os.getenv("DB_USER") and os.getenv("DB_NAME"):
+        if st.button("Connect to configured database"):
+            try:
+                connect_to_db(os.environ["DB_HOST"], int(os.getenv("DB_PORT", "3306")),
+                              os.environ["DB_USER"], os.environ["DB_PASSWORD"], os.environ["DB_NAME"])
+                st.rerun()
+            except Exception:
+                logging.getLogger(__name__).exception("Configured database connection failed")
+                st.error("The configured database could not be reached.")
     
-    memory = load_db_memory()
-    if memory:
-        st.markdown("**Frequent Databases:**")
-        for key, info in memory.items():
-            if st.button(f"🗄️ {info['database']}", key=f"nav_{key}", use_container_width=True):
-                try:
-                    connect_to_db(info["host"], info["port"], info["user"], info["password"], info["database"])
-                    st.success(f"Connected to {info['database']}")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Error: {e}")
-        st.divider()
-
     with st.expander("🔌 Connect Manual DB", expanded="reader" not in st.session_state):
         host = st.text_input("Host", value=os.getenv("DB_HOST", ""))
         port = st.number_input("Port", value=int(os.getenv("DB_PORT", 3306)), step=1)
         user = st.text_input("Username", value=os.getenv("DB_USER", ""))
-        password = st.text_input("Password", value=os.getenv("DB_PASSWORD", ""), type="password")
+        password = st.text_input("Password", type="password")
         database = st.text_input("Database name", value=os.getenv("DB_NAME", ""))
         
         if st.button("Connect DB", type="primary", use_container_width=True):
@@ -729,6 +715,9 @@ def _extract_sql(raw: str) -> str:
     return text.strip()
 
 def run_pipeline(question: str):
+    if len(question) > 2000:
+        st.warning("Keep the question under 2,000 characters.")
+        return
     clean_q = question.strip().lower()
 
     # 1. Immediate greetings handler
@@ -736,19 +725,6 @@ def run_pipeline(question: str):
     if clean_q in greetings:
         st.session_state["messages"].append({"role": "user", "content": question})
         reply = f"Hello! Ready to analyze your building telemetry or inspect firewall security. Connected to **{st.session_state.get('db_name', 'database')}**."
-        st.session_state["messages"].append({"role": "assistant", "content": reply})
-        st.rerun()
-        return
-
-    # 2. Immediate memory statement handler
-    memory_triggers = ["important", "core for", "personal use", "remember that", "note that", "note if", "vital information", "save alias"]
-    is_memory_only = any(phrase in clean_q for phrase in memory_triggers) and not any(
-        cmd in clean_q for cmd in ["show", "get", "plot", "select", "find", "what", "how", "list", "fetch"]
-    )
-    if is_memory_only:
-        save_memory_fact("user_preference", "Alias / Preference Rule", question)
-        st.session_state["messages"].append({"role": "user", "content": question})
-        reply = f"Got it! I have stored this rule in **train_db**:\n> *\"{question}\"*\n\nI will apply this mapping to your upcoming queries."
         st.session_state["messages"].append({"role": "assistant", "content": reply})
         st.rerun()
         return
@@ -769,13 +745,14 @@ def run_pipeline(question: str):
             llm = get_llm()
             agent_res = llm.run_agent(
                 question=question,
-                history=st.session_state["messages"],
+                history=st.session_state["messages"][:-1],
                 context=context
             )
-        except Exception as e:
+        except Exception:
+            logging.getLogger(__name__).exception("BMS request failed")
             st.session_state["messages"].append({
                 "role": "assistant",
-                "content": f"⚠️ An error occurred while executing the autonomous agent: {e}",
+                "content": "The request could not be completed.",
                 "question": question
             })
             st.rerun()
@@ -930,18 +907,6 @@ with tab3:
         catalog = OMCSSchemaCatalog()
         agent = SilverValidationAgent(catalog)
         summary = agent.get_domain_summary()
-        if "omcs_connector" not in st.session_state:
-            # Auto-connect to live OMCS database on initial load
-            init_conn = OMCSDatabaseConnector(
-                host="10.20.31.15",
-                port=3306,
-                user="omcsrouser",
-                password="RoOmcs@123",
-                database="OMCSMGMT_2_0_0"
-            )
-            init_conn.connect()
-            st.session_state["omcs_connector"] = init_conn
-
         connector: Optional[OMCSDatabaseConnector] = st.session_state.get("omcs_connector")
         is_live_connected = connector.is_connected if connector else False
 
@@ -966,8 +931,7 @@ with tab3:
                 db_name = st.text_input("Database Name", value="OMCSMGMT_2_0_0", key="omcs_name_inp")
                 db_user = st.text_input("User", value="omcsrouser", key="omcs_user_inp")
             with col_c3:
-                db_pass = st.text_input("Password", value="RoOmcs@123", type="password", key="omcs_pass_inp")
-                st.caption("Live read-only OMCS credentials from `generate_questions_from_sql.py`.")
+                db_pass = st.text_input("Password", type="password", key="omcs_pass_inp")
 
             col_act1, col_act2 = st.columns(2)
             with col_act1:
@@ -1213,7 +1177,7 @@ if st.session_state["pending_query"]:
 vm.render_voice_input()
 
 # Native Chat Input
-question = st.chat_input("Ask a question about building telemetry or firewall security...")
+question = st.chat_input("Ask a question about building telemetry or firewall security...", max_chars=2000)
 if question:
     if wx.should_handle(question):
         wx.answer_in_chat(question)    # live weather predictions (research analyst mode)

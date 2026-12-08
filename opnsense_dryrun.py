@@ -21,17 +21,10 @@ def _clean_url(raw_url: str) -> str:
 
 HOST = _clean_url(os.getenv("OPNSENSE_URL", "https://192.168.1.1"))
 DRY_RUN = True            # Keep True for safe dry-run simulation
-VERIFY_TLS = False
+VERIFY_TLS = os.getenv("OPNSENSE_CA_BUNDLE") or True
 
-API_KEY = os.getenv(
-    "OPNSENSE_KEY",
-    "IJm0H9L1D1kV7+Pcm/bMZeozlwrOzXvwF9jRWearmwdxcYl3DL/5dAsKZHN5XKG4HA50KXtk0vFFr4/2"
-).strip()
-
-API_SECRET = os.getenv(
-    "OPNSENSE_SECRET",
-    "dS8STjGFjqzfSBwiSd05BJXIvcAy4X6VhBtVYhHgHwNz1RWBApVLsECnrQoQzhNZ0y8F0QcNas+cjUEV"
-).strip()
+API_KEY = os.getenv("OPNSENSE_KEY", "").strip()
+API_SECRET = os.getenv("OPNSENSE_SECRET", "").strip()
 # ---------------------------------------------------------
 
 # ---------------- COMPREHENSIVE PORT RISK REGISTRY ----------------
@@ -601,7 +594,9 @@ def _run_live(path: str, method: str = "GET", payload: dict = None):
     key = API_KEY
     secret = API_SECRET
     if not (key and secret):
-        return "Fill in API_KEY and API_SECRET in .env or opnsense_dryrun.py first."
+        return "Configure the firewall API credentials on the server."
+    if not HOST.startswith("https://"):
+        return "The firewall API requires HTTPS."
     try:
         url = HOST + path
         if method == "GET":

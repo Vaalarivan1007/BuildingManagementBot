@@ -19,7 +19,7 @@ DB_CONFIG = {
     "host": os.getenv("NMS_DB_HOST", "10.20.31.15"),
     "port": int(os.getenv("NMS_DB_PORT", 3306)),
     "user": os.getenv("NMS_DB_USER", "omcsrouser"),
-    "password": os.getenv("NMS_DB_PASS", "RoOmcs@123"),
+    "password": os.getenv("NMS_DB_PASS", ""),
     "database": os.getenv("NMS_DB_NAME", "OMCSMGMT_2_0_0"),
     "charset": "utf8mb4",
     "connect_timeout": 5

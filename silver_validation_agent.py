@@ -173,7 +173,7 @@ class OMCSDatabaseConnector:
         host: str = "10.20.31.15",
         port: int = 3306,
         user: str = "omcsrouser",
-        password: str = "RoOmcs@123",
+        password: str = "",
         database: str = "OMCSMGMT_2_0_0"
     ):
         self.host = host

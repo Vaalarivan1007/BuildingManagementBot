@@ -1,5 +1,7 @@
 # ⚡ Building Management System — MCP Multi-Agent Architecture
 
+The Streamlit dashboard requires OpenID Connect and a server-side user allowlist. See the [security walkthrough and defensive assessment](SECURITY_WALKTHROUGH.md) for configuration and verification.
+
 An AI-driven Building Management System (BMS) converted into a **Model Context Protocol (MCP)** multi-agent system. Decoupled agents communicate via standard **JSON-RPC stdio** transport to handle electrical telemetry analytics, thermal safety audits, and OPNsense firewall security.
 
 ---

@@ -3,6 +3,7 @@ db_history.json
 *.env
 *.key
 credentials.json
+.streamlit/secrets.toml
 
 # Python virtual environment
 venv/

@@ -101,7 +101,7 @@ def query_telemetry(
     q_lower = natural_request.lower()
 
     # Formulate query if not provided
-    if not sql_query or not sql_query.strip().lower().startswith("select"):
+    if not sql_query:
         v_clause = f"WHERE vineid = {vid}"
         if any(k in q_lower for k in ["voltage", "virv", "viyv", "vibv", "vinv"]):
             sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, virv, viyv, vibv, vinv, vibattery FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
