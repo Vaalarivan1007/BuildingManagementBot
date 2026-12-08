@@ -22,7 +22,7 @@ The viewer route never calls Ollama, exposes administrative widgets or accepts a
 
 ## Configure and start the dashboard
 
-1. Use a supported Python runtime such as Python 3.11. Install the updated requirements with `python -m pip install -r requirements.txt`.
+1. Change into `BMS_bot` from the repository root. Run the commands below from that folder so Streamlit uses the BMS configuration and the app finds its local data. Use a supported Python runtime such as Python 3.11 and install the requirements with `python -m pip install -r requirements.txt`.
 2. Run `python access_control.py` once for each account. Enter a unique password at the hidden prompts and copy the printed hash. The hash uses PBKDF2-HMAC-SHA256 with a random salt and 600,000 iterations. [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 3. Add the accounts in your host's Streamlit secrets settings. For local development, use your user-level `.streamlit/secrets.toml` outside the repository. Keep the repository's tracked secrets files as placeholders.
 
