@@ -1,5 +1,5 @@
 # Web Framework & Interface
-streamlit[auth]>=1.49.0
+streamlit>=1.49.0
 
 # Data Processing & Analytics
 pandas>=2.0.0

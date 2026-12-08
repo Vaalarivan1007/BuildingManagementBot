@@ -1,29 +1,55 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from access_control import role_for_identity
+from streamlit.testing.v1 import AppTest
+
+from access_control import password_digest, valid_password
 from agent_core import BMSAgent
 from sql_validator import ValidationError, validate_sql
 from viewer_telemetry import read_telemetry
 
 
 class AccessControlTests(unittest.TestCase):
-    def test_roles_require_an_exact_allowed_identity_and_current_token(self):
-        issuer = "https://identity.example"
-        claims = {"iss": issuer, "sub": "operator", "exp": 200}
-        for changes, expected in (
-            ({}, "viewer"),
-            ({"sub": "owner"}, "admin"),
-            ({"sub": "unknown", "email": "owner@example.com"}, None),
-            ({"iss": "https://other.example"}, None),
-            ({"exp": 100}, None),
-            ({"exp": None}, None),
-        ):
-            with self.subTest(changes=changes):
-                self.assertEqual(
-                    role_for_identity({**claims, **changes}, issuer, {"owner"}, {"operator"}, 100),
-                    expected,
-                )
+    def test_password_requires_valid_hash_and_matching_password(self):
+        salt = bytes(range(16))
+        password = "local-test-password"
+        encoded = f"{salt.hex()}:{password_digest(password, salt).hex()}"
+        self.assertTrue(valid_password(password, encoded))
+        self.assertFalse(valid_password("wrong-password", encoded))
+        self.assertFalse(valid_password(password, "malformed"))
+
+    def test_login_form_gates_dashboard_and_sign_out_restores_form(self):
+        salt = bytes(range(16))
+        password = "local-test-password"
+        encoded = f"{salt.hex()}:{password_digest(password, salt).hex()}"
+        app = AppTest.from_file("app.py", default_timeout=15)
+        app.secrets["bms_accounts"] = {
+            "owner": {"role": "admin", "password_hash": encoded},
+            "operator": {"role": "viewer", "password_hash": encoded},
+        }
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual([field.label for field in app.text_input], ["Username", "Password"])
+        self.assertFalse(app.tabs)
+
+        def sign_in(user, supplied_password):
+            app.text_input[0].set_value(user)
+            app.text_input[1].set_value(supplied_password)
+            app.button[0].click().run()
+
+        sign_in("owner", "wrong-password")
+        self.assertEqual(app.error[0].value, "Invalid username or password.")
+        self.assertFalse(app.tabs)
+
+        sign_in("operator", password)
+        self.assertEqual(app.title[0].value, "Building telemetry")
+        self.assertFalse(app.tabs)
+        next(button for button in app.sidebar.button if button.label == "Sign out").click().run()
+        self.assertEqual(app.title[0].value, "Sign in to Building Management")
+
+        sign_in("owner", password)
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.tabs), 3)
 
 
 class ViewerTelemetryTests(unittest.TestCase):
