@@ -1,5 +1,7 @@
 # Web Framework & Interface
 streamlit>=1.49.0
+streamlit-mic-recorder==0.0.8
+deep-translator==1.11.4
 
 # Data Processing & Analytics
 pandas>=2.0.0

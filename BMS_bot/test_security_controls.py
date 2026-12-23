@@ -83,6 +83,44 @@ class ViewerTelemetryTests(unittest.TestCase):
 
 class PlannerTests(unittest.TestCase):
     @patch("agent_core.execute_tool")
+    def test_recent_readings_use_the_fixed_query(self, dispatch):
+        sql_engine = Mock()
+        agent = BMSAgent(sql_engine=sql_engine)
+        agent.client = Mock()
+        dispatch.return_value = {"status": "success", "row_count": 0}
+        question = "Show the latest 5 voltage readings for vineid 1"
+        agent.run(question, context={"reader": Mock(), "schema_text": "schema", "tables": ["readings"]})
+        agent.client.chat.assert_not_called()
+        sql_engine.generate_validated_sql.assert_not_called()
+        self.assertEqual(dispatch.call_args.args, (
+            "query_telemetry", {"natural_request": question, "limit": 5},
+        ))
+
+    @patch("agent_core.execute_tool")
+    def test_schema_error_retries_once_with_validated_sql(self, dispatch):
+        sql_engine = Mock()
+        sql_engine.generate_validated_sql.side_effect = [
+            "SELECT MAX(temperature) FROM readings",
+            "SELECT MAX(vitemp) FROM readings",
+        ]
+        agent = BMSAgent(sql_engine=sql_engine)
+        agent.client = Mock()
+        agent.client.chat.return_value = {"message": {"tool_calls": [
+            {"function": {"name": "query_telemetry", "arguments": {"natural_request": "temperature"}}},
+        ]}}
+        dispatch.side_effect = [
+            {"status": "execution_error", "database_error": 1054},
+            {"status": "success", "row_count": 1, "data": [{"maximum_temperature": 41}]},
+        ]
+        result = agent.run("Show maximum temperature across devices", context={
+            "reader": Mock(), "schema_text": "schema", "tables": ["readings"],
+        })
+        self.assertEqual(result.tool_calls[0]["result"]["status"], "success")
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(sql_engine.generate_validated_sql.call_args.kwargs["previous_sql"],
+                         "SELECT MAX(temperature) FROM readings")
+
+    @patch("agent_core.execute_tool")
     def test_planner_cannot_write_memory(self, dispatch):
         agent = BMSAgent()
         agent.client = Mock()
@@ -108,6 +146,11 @@ class SqlPolicyTests(unittest.TestCase):
         self.assertIn("LIMIT 10", validate_sql("SELECT volts FROM readings LIMIT 10", tables))
         self.assertIn("AVG", validate_sql(
             "WITH sample AS (SELECT volts FROM readings) SELECT AVG(volts) FROM sample", tables
+        ))
+
+        self.assertIn("TIME(", validate_sql("SELECT TIME(FROM_UNIXTIME(recorded)) FROM readings", tables))
+        self.assertIn("TIME_FORMAT(", validate_sql(
+            "SELECT TIME_FORMAT(FROM_UNIXTIME(recorded), '%H:%i') FROM readings", tables,
         ))
 
     def test_restricts_statements_sources_and_functions(self):

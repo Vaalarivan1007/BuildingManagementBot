@@ -18,7 +18,8 @@ ABS AVG CAST CEIL COALESCE CONCAT COUNT CURDATE CURRENT_DATE CURRENT_TIMESTAMP D
 DATE_ADD DATE_DIFF DATE_FORMAT DATE_SUB DATEDIFF DAY DAY_OF_MONTH EXTRACT FLOOR FROM_UNIXTIME
 GREATEST HOUR IF IFNULL LAG LEAD LEAST LOWER MAX MIN MINUTE MONTH NOW NULLIF
 RANK DENSE_RANK ROUND ROW_NUMBER STDDEV STDDEV_POP STDDEV_SAMP STR_TO_DATE SUM
-TIMESTAMP_DIFF TIMESTAMPDIFF TIME_TO_STR TS_OR_DS_TO_DATE UNIX_TIMESTAMP UNIX_TO_STR UNIX_TO_TIME
+TIME TIME_FORMAT TIMESTAMP_DIFF TIMESTAMPDIFF TIME_TO_STR TS_OR_DS_TO_DATE
+UNIX_TIMESTAMP UNIX_TO_STR UNIX_TO_TIME
 UPPER VARIANCE VAR_POP VAR_SAMP WEEK YEAR
 """.split())
 
@@ -42,7 +43,10 @@ def validate_sql(sql: str, known_tables: list[str]) -> str:
             if isinstance(node, exp.Func) and not isinstance(node, exp.Case):
                 name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
                 if name.upper() not in TELEMETRY_FUNCTIONS:
-                    raise ValidationError("Unsupported telemetry function.")
+                    raise ValidationError(
+                        "Unsupported telemetry function. For Unix timestamps, use "
+                        "FROM_UNIXTIME, UNIX_TIMESTAMP, or DATE_FORMAT."
+                    )
             if isinstance(node, exp.Table) and (
                 node.db or node.catalog or not isinstance(node.this, exp.Identifier)
             ):

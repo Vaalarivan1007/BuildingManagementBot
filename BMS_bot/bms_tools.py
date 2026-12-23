@@ -6,6 +6,7 @@ Optimized for selectable Ollama models & native tool calling (Zero Ambiguity & H
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -13,6 +14,7 @@ import sqlite3
 import time
 from typing import Any, Dict, List, Optional
 import pandas as pd
+from mysql.connector import Error as MySQLError
 from decimal import Decimal
 
 # Local module imports
@@ -104,34 +106,31 @@ def query_telemetry(
     if not sql_query:
         v_clause = f"WHERE vineid = {vid}"
         if any(k in q_lower for k in ["voltage", "virv", "viyv", "vibv", "vinv"]):
-            sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, virv, viyv, vibv, vinv, vibattery FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
+            sql = f"""SELECT vineid, vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, virv, viyv, vibv, vinv, vibattery FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
         elif any(k in q_lower for k in ["current", "viri", "viyi", "vibi", "imbalance"]):
-            sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, viri, viyi, vibi, vicurrentimbalance, vitemp FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
+            sql = f"""SELECT vineid, vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, viri, viyi, vibi, vicurrentimbalance, vitemp FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
         elif any(k in q_lower for k in ["energy", "kwh", "power", "vienergy"]):
-            sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, vienergy, virv, viri FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
+            sql = f"""SELECT vineid, vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, vienergy, virv, viri FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
         elif any(k in q_lower for k in ["temp", "temperature", "thermal"]):
-            sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, vitemp, vicurrentimbalance, viri, viyi, vibi FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
+            sql = f"""SELECT vineid, vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, vitemp, vicurrentimbalance, viri, viyi, vibi FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
         else:
-            sql = f"""SELECT vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, virv, viyv, vibv, viri, viyi, vibi, vitemp, vicurrentimbalance, vibattery FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
+            sql = f"""SELECT vineid, vicreatedtime AS reading_date, DATE_FORMAT(FROM_UNIXTIME(vidatetime), '%h:%i:%s %p') AS reading_time, virv, viyv, vibv, viri, viyi, vibi, vitemp, vicurrentimbalance, vibattery FROM vinereadings {v_clause} ORDER BY vidatetime DESC LIMIT {limit};"""
     else:
         sql = sql_query.strip()
 
     try:
-        tables = reader.get_tables()
-        clean_sql = validate_sql(sql, tables)
-        pretty_sql = format_sql(clean_sql)
-
         conn = reader.conn
         if not conn.is_connected():
             reader.connect()
             conn = reader.conn
 
-        cursor = conn.cursor(buffered=True)
+        clean_sql = validate_sql(sql, reader.get_tables())
+        pretty_sql = format_sql(clean_sql)
         start = time.time()
-        cursor.execute(clean_sql)
-        rows = cursor.fetchmany(100)
-        columns = [d[0] for d in cursor.description] if cursor.description else []
-        cursor.close()
+        with conn.cursor(buffered=True) as cursor:
+            cursor.execute(clean_sql)
+            rows = cursor.fetchmany(100)
+            columns = list(cursor.column_names)
         elapsed = time.time() - start
 
         df = pd.DataFrame(rows, columns=columns)
@@ -154,8 +153,16 @@ def query_telemetry(
         }
     except ValidationError as ve:
         return {"status": "validation_error", "message": f"SQL validation failed: {ve}", "raw_sql": sql}
-    except Exception as e:
-        return {"status": "execution_error", "message": str(e), "raw_sql": sql}
+    except MySQLError as exc:
+        logging.getLogger(__name__).warning("Telemetry database query failed with code %s", exc.errno)
+        return {
+            "status": "execution_error",
+            "message": "The database could not run this telemetry query.",
+            "database_error": exc.errno,
+        }
+    except Exception:
+        logging.getLogger(__name__).exception("Telemetry execution failed")
+        return {"status": "execution_error", "message": "Telemetry could not be retrieved."}
 
 def inspect_firewall_security(
     target_port: Optional[int] = None,

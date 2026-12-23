@@ -56,6 +56,14 @@ Use only the supplied live schema to produce a read-only query that answers the 
 Preserve device, metric, time range, and ordering constraints. Never invent tables or columns.
 Return only SQL; Python validates it against the schema before execution."""
 
+RECENT_READINGS_REQUEST = re.compile(
+    r"(?:(?:show(?: me)?|list|get)\s+)?(?:the\s+)?(?:latest\s+)?(?:(\d{1,3})\s+)?"
+    r"(?:(?:(?:voltage|current|temperature|energy)\s+)?readings\s+for\s+"
+    r"(?:vineid|device|unit)\s*#?\s*\d{1,9}|"
+    r"(?:vineid|device|unit)\s*#?\s*\d{1,9}\s+readings)"
+)
+
+
 class AgentExecutionResult:
     def __init__(
         self,
@@ -276,6 +284,7 @@ class BMSAgent:
         metrics = []
 
         q_lower = prompt.lower().strip()
+        recent = RECENT_READINGS_REQUEST.fullmatch(q_lower.rstrip("?."))
 
         system_prompt = MASTER_AGENT_PROMPT
         if "deepseek" in self.model_name.lower():
@@ -303,26 +312,30 @@ class BMSAgent:
         content = ""
         tool_calls: List[Dict[str, Any]] = []
         tool_planning_failed = False
-        try:
-            response = self.client.chat(
-                model=self.model_name,
-                messages=messages,
-                tools=available_tools,
-                options={"temperature": 0.1, "num_predict": 400}
-            )
-            msg = response.get("message", {})
-            if hasattr(msg, "model_dump"):
-                msg = msg.model_dump()
-            elif not isinstance(msg, dict):
-                msg = {
-                    "content": getattr(msg, "content", ""),
-                    "tool_calls": getattr(msg, "tool_calls", []),
-                }
-            content = msg.get("content", "").strip()
-            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-            tool_calls = self._normalize_tool_calls(msg.get("tool_calls") or [])
-        except Exception:
-            tool_planning_failed = True
+        if recent:
+            limit = max(1, min(int(recent[1] or 50), 100))
+            tool_calls = [{"function": {"name": "query_telemetry", "arguments": {"limit": limit}}}]
+        else:
+            try:
+                response = self.client.chat(
+                    model=self.model_name,
+                    messages=messages,
+                    tools=available_tools,
+                    options={"temperature": 0.1, "num_predict": 400}
+                )
+                msg = response.get("message", {})
+                if hasattr(msg, "model_dump"):
+                    msg = msg.model_dump()
+                elif not isinstance(msg, dict):
+                    msg = {
+                        "content": getattr(msg, "content", ""),
+                        "tool_calls": getattr(msg, "tool_calls", []),
+                    }
+                content = msg.get("content", "").strip()
+                content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+                tool_calls = self._normalize_tool_calls(msg.get("tool_calls") or [])
+            except Exception:
+                tool_planning_failed = True
 
         # 2. If tool_calls is empty, check for JSON blocks in content
         if not tool_calls and content:
@@ -425,24 +438,36 @@ class BMSAgent:
 
             if (
                 t_name == "query_telemetry"
+                and not recent
                 and self.sql_engine is not None
                 and context.get("reader")
                 and context.get("schema_text")
                 and context.get("tables")
             ):
+                sql_inputs = {
+                    "question": prompt,
+                    "schema_text": context["schema_text"],
+                    "known_tables": context["tables"],
+                    "history": history,
+                    "specialist_prompt": TELEMETRY_SQL_SPECIALIST_PROMPT,
+                }
                 try:
-                    t_args["sql_query"] = self.sql_engine.generate_validated_sql(
-                        question=t_args.get("natural_request", prompt),
-                        schema_text=context["schema_text"],
-                        known_tables=context["tables"],
-                        history=history,
-                        specialist_prompt=TELEMETRY_SQL_SPECIALIST_PROMPT,
-                    )
+                    t_args["sql_query"] = self.sql_engine.generate_validated_sql(**sql_inputs)
+                    t_res = execute_tool(t_name, t_args, context=context)
+                    repair = {
+                        1054: "MySQL rejected a column reference. Check the columns of each table and its aliases.",
+                        1055: "MySQL rejected the grouping. Group or aggregate every selected expression.",
+                        1064: "MySQL rejected the syntax. Use only MySQL syntax.",
+                        1146: "MySQL could not find a query table. Use only the supplied schema.",
+                    }.get(t_res.get("database_error"))
+                    if repair:
+                        t_args["sql_query"] = self.sql_engine.generate_validated_sql(
+                            **sql_inputs, previous_sql=t_args["sql_query"], rejection=repair,
+                        )
+                        t_res = execute_tool(t_name, t_args, context=context)
                 except Exception:
                     logging.getLogger(__name__).exception("Telemetry SQL generation failed")
                     t_res = {"status": "error", "message": "Telemetry could not be queried."}
-                else:
-                    t_res = execute_tool(t_name, t_args, context=context)
             else:
                 t_res = execute_tool(t_name, t_args, context=context)
 
@@ -525,7 +550,9 @@ class BMSAgent:
 
             sec_lines = []
             prefix = "### 1. 📊 Telemetry & Electrical Subsystem Analysis" if is_matrix else "### 📊 Electrical Telemetry Analysis"
-            sec_lines.append(f"{prefix} (**{alias_label.title()}** — `vineid: {vid}`)")
+            if re.search(r"\b(?:vineid|device|unit)\s*#?\s*\d+\b|\bmain unit\b", q_lower):
+                prefix = f"{prefix} (**{alias_label.title()}** — `vineid: {vid}`)"
+            sec_lines.append(prefix)
 
             if res.get("status") == "success":
                 data = res.get("data", [])
@@ -579,9 +606,9 @@ class BMSAgent:
                         batt_val = float(batt)
                         sec_lines.append(f"- **IoT Sensor Battery**: `{batt_val:.2f}V` (Normal telemetry power level)")
 
-                    sec_lines.append(f"\n*Retrieved {rows} records in `{elapsed:.2f}s` from table `vinereadings`.*")
+                    sec_lines.append(f"\n*Returned {rows} result rows in `{elapsed:.2f}s`.*")
                 else:
-                    sec_lines.append("Query executed successfully, but 0 records were returned for this device filter.")
+                    sec_lines.append("No readings matched the requested filters.")
             else:
                 sec_lines.append(f"⚠️ Telemetry query note: {res.get('message', 'Telemetry currently unavailable.')}")
 

@@ -43,11 +43,11 @@ def handle_request(request):
         if tool_name == "query_telemetry":
             try:
                 natural_prompt = args.get("natural_prompt", "")
-                host = args.get("host", os.getenv("DB_HOST", "121.242.232.215"))
+                host = args.get("host", os.getenv("DB_HOST", ""))
                 port = int(args.get("port", os.getenv("DB_PORT", 3306)))
-                user = args.get("user", os.getenv("DB_USER", "intern01"))
-                password = args.get("password", os.getenv("DB_PASSWORD", "Intern01@Rouser#2026"))
-                database = args.get("database", os.getenv("DB_NAME", "sunandjay"))
+                user = args.get("user", os.getenv("DB_USER", ""))
+                password = args.get("password", os.getenv("DB_PASSWORD", ""))
+                database = args.get("database", os.getenv("DB_NAME", ""))
 
                 reader = SchemaReader(host, port, user, password, database)
                 reader.connect()
