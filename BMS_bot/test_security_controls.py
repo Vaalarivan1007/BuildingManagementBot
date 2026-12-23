@@ -68,6 +68,18 @@ class AccessControlTests(unittest.TestCase):
         app.run()
         self.assertIn("47808", app.tabs[1].get("code")[0].proto.code_text)
 
+        import_module = __import__
+
+        def import_without_sqlglot(name, *args, **kwargs):
+            if name == "sql_validator":
+                raise ModuleNotFoundError(name="sqlglot")
+            return import_module(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=import_without_sqlglot):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertIn("python -m pip install -r requirements.txt", app.error[0].value)
+
 
 class ViewerTelemetryTests(unittest.TestCase):
     @patch("viewer_telemetry.mysql.connector.connect")

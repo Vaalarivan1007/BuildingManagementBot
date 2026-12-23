@@ -9,6 +9,7 @@ numpy>=1.24.0
 
 # Database Connectors
 mysql-connector-python>=9.2.0
+PyMySQL>=1.1
 sqlglot==25.34.1
 sqlparse>=0.5.3
 

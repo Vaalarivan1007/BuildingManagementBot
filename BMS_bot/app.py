@@ -39,7 +39,15 @@ if require_access() == "viewer":
     st.stop()
 
 from schema_reader import SchemaReader
-from sql_validator import validate_sql, format_sql, ValidationError
+try:
+    from sql_validator import validate_sql, format_sql, ValidationError
+except ModuleNotFoundError as exc:
+    if exc.name not in {"sqlglot", "sqlparse"}:
+        raise
+    logging.getLogger(__name__).error("Missing SQL validator dependency: %s", exc.name)
+    st.error("Telemetry setup is incomplete. Activate the BMS virtual environment and run "
+             "`python -m pip install -r requirements.txt` from BMS_bot, then restart Streamlit.")
+    st.stop()
 from llm_engine import LLMEngine, MODEL_LABEL
 import bms_tools
 from agent_core import BMSAgent
