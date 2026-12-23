@@ -18,6 +18,8 @@ class AccessControlTests(unittest.TestCase):
         self.assertFalse(valid_password("wrong-password", encoded))
         self.assertFalse(valid_password(password, "malformed"))
 
+    @patch.dict("os.environ", {"DB_NAME": "test_telemetry", "DB_HOST": "db.example",
+                              "DB_USER": "operator", "DB_PASSWORD": "test-only-secret"})
     def test_login_form_gates_dashboard_and_sign_out_restores_form(self):
         salt = bytes(range(16))
         password = "local-test-password"
@@ -54,6 +56,17 @@ class AccessControlTests(unittest.TestCase):
         sign_in("owner", password)
         self.assertFalse(app.exception)
         self.assertEqual(len(app.tabs), 3)
+        self.assertIn("test_telemetry", [button.label for button in app.sidebar.button])
+        self.assertEqual(next(field.value for field in app.sidebar.text_input if field.label == "Password"), "")
+
+        next(button for button in app.button if button.label == "Port 47808 (BACnet)").click().run()
+        self.assertFalse(app.exception)
+        reports = [element for element in app.tabs[1].children.values() if element.type == "code"]
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0].proto.wrap_lines)
+        self.assertIn("47808", reports[0].proto.code_text)
+        app.run()
+        self.assertIn("47808", app.tabs[1].get("code")[0].proto.code_text)
 
 
 class ViewerTelemetryTests(unittest.TestCase):

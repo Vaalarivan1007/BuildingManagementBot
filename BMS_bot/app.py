@@ -562,15 +562,25 @@ with st.sidebar:
     st.divider()
 
     st.markdown("### 🔌 Database Connection")
-    if os.getenv("DB_HOST") and os.getenv("DB_USER") and os.getenv("DB_NAME"):
-        if st.button("Connect to configured database"):
+    st.markdown("#### Frequently Used Databases")
+    saved_databases = dict(st.session_state.get("recent_databases", {}))
+    configured_name = os.getenv("DB_NAME")
+    if configured_name and os.getenv("DB_HOST") and os.getenv("DB_USER") and "DB_PASSWORD" in os.environ:
+        saved_databases[configured_name] = (
+            os.environ["DB_HOST"], os.getenv("DB_PORT", "3306"), os.environ["DB_USER"],
+            os.environ["DB_PASSWORD"], configured_name,
+        )
+    if not saved_databases:
+        st.caption("Connect a database to add it to this list.")
+    for name, connection in saved_databases.items():
+        if st.button(name, key=f"frequent_db_{name}", use_container_width=True):
             try:
-                connect_to_db(os.environ["DB_HOST"], int(os.getenv("DB_PORT", "3306")),
-                              os.environ["DB_USER"], os.environ["DB_PASSWORD"], os.environ["DB_NAME"])
+                db_host, db_port, db_user, db_password, db_name = connection
+                connect_to_db(db_host, int(db_port), db_user, db_password, db_name)
                 st.rerun()
             except Exception:
-                logging.getLogger(__name__).exception("Configured database connection failed")
-                st.error("The configured database could not be reached.")
+                logging.getLogger(__name__).exception("Database shortcut connection failed")
+                st.error("The database could not be reached.")
     
     with st.expander("🔌 Connect Manual DB", expanded="reader" not in st.session_state):
         host = st.text_input("Host", value=os.getenv("DB_HOST", ""))
@@ -582,6 +592,9 @@ with st.sidebar:
         if st.button("Connect DB", type="primary", use_container_width=True):
             try:
                 connect_to_db(host, port, user, password, database)
+                st.session_state.setdefault("recent_databases", {})[database] = (
+                    host, port, user, password, database,
+                )
                 st.rerun()
             except Exception as e:
                 st.error(f"Connection failed: {e}")
@@ -837,65 +850,41 @@ with tab2:
     else:
         st.warning("⚠️ OPNsense module not detected in working directory.")
 
-    col_sec1, col_sec2 = st.columns([0.55, 0.45])
+    selected_query = None
+    with st.form("firewall_inspection"):
+        sec_query = st.text_input("Enter a firewall query", key="sec_tab_input")
+        if st.form_submit_button("Run Security Inspection", type="primary", use_container_width=True):
+            selected_query = sec_query.strip()
+            if not selected_query:
+                st.warning("Enter a query or select a quick action.")
 
-    with col_sec1:
-        st.markdown("#### 🔍 Custom Firewall & Port Inspection")
-        sec_query = st.text_input(
-            "Enter a security command or port check",
-            placeholder="e.g. 'is port 69 safe', 'check port 3306', 'block port 3389', 'show firewall rules', 'query states'",
-            key="sec_tab_input"
-        )
-        if st.button("🚀 Run Security Inspection", type="primary", use_container_width=True):
-            if OPNSENSE_AVAILABLE and sec_query:
-                output = opn_engine.handle(sec_query)
-                st.code(output, language="text")
-            elif not OPNSENSE_AVAILABLE:
-                st.error("OPNsense module (opnsense_dryrun.py) not available.")
-            else:
-                st.warning("Please enter a query or select a quick action.")
+    st.markdown("#### Quick Firewall Queries")
+    quick_actions = (
+        ("Port 69 (TFTP UDP)", "is port 69 safe"),
+        ("Port 3306 (MySQL DB)", "is port 3306 safe"),
+        ("Port 502 (Modbus BMS)", "is port 502 safe"),
+        ("Port 47808 (BACnet)", "is port 47808 safe"),
+        ("Port 3389 (RDP)", "is port 3389 safe"),
+        ("Block Port 3389 (dry run)", "block port 3389"),
+        ("Firewall Rules", "show firewall rules"),
+        ("Query pf States", "query active states"),
+        ("Listening Daemons", "listening socket services"),
+        ("Full Risk Matrix", "show vulnerable ports"),
+    )
+    columns = st.columns(3)
+    for index, (label, query) in enumerate(quick_actions):
+        if columns[index % len(columns)].button(label, disabled=not OPNSENSE_AVAILABLE,
+                                                 use_container_width=True):
+            selected_query = query
 
-    with col_sec2:
-        st.markdown("#### ⚡ Quick Port Safety Checks")
-        col_p1, col_p2 = st.columns(2)
-        with col_p1:
-            if st.button("🔍 Port 69 (TFTP UDP)", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("is port 69 safe"), language="text")
-            if st.button("🔍 Port 3306 (MySQL DB)", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("is port 3306 safe"), language="text")
-            if st.button("🔍 Port 502 (Modbus BMS)", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("is port 502 safe"), language="text")
+    if selected_query and OPNSENSE_AVAILABLE:
+        st.session_state["firewall_report"] = (selected_query, opn_engine.handle(selected_query))
 
-        with col_p2:
-            if st.button("🔍 Port 47808 (BACnet)", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("is port 47808 safe"), language="text")
-            if st.button("🔍 Port 3389 (RDP)", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("is port 3389 safe"), language="text")
-            if st.button("🚫 Block Port 3389", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.propose_block("block port 3389"), language="text")
-
-        st.markdown("#### 🛠️ Firewall Command Audits")
-        col_c1, col_c2 = st.columns(2)
-        with col_c1:
-            if st.button("📜 Firewall Rules", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("show firewall rules"), language="text")
-            if st.button("📊 Query pf States", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("query active states"), language="text")
-        with col_c2:
-            if st.button("⚙️ Listening Daemons", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.handle("listening socket services"), language="text")
-            if st.button("📋 Full Risk Matrix", use_container_width=True):
-                if OPNSENSE_AVAILABLE:
-                    st.code(opn_engine.vulnerable_ports_text(), language="text")
+    if report := st.session_state.get("firewall_report"):
+        query, answer = report
+        st.markdown("### Firewall Inspection Report")
+        st.text(query)
+        st.code(answer, language="text", wrap_lines=True)
 
 with tab3:
     st.markdown("### 🎯 Railway OMCS Database (`OMCSMGMT_2_0_0`) — Dynamic Question & Answer Development Studio")

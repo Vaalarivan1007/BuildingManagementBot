@@ -38,7 +38,7 @@ The viewer route never calls Ollama, exposes administrative widgets or accepts a
 
 4. Restart the Streamlit service after configuring the accounts. Use HTTPS for deployed sign-in. The app limits sign-in submissions per server process. If the app is publicly exposed or uses multiple workers, also rate-limit requests at the hosting layer.
 5. For viewers, create a separate MySQL account with SELECT access only to a curated view named `vinereadings`. Include only approved devices and the columns `vineid`, `vidatetime` (Unix seconds), `virv`, `viyv`, `vibv`, `viri`, `viyi`, `vibi`, `vitemp` and `vienergy`. Set the `BMS_VIEWER_DB_*` values from `.env.example`, including the path to the CA certificate. The configured database hostname must match its certificate. Hosts serving different customer datasets need separate account and data scopes before onboarding those customers.
-6. Start the main dashboard with `python -m streamlit run app.py`. For administrator telemetry, configure the separate `DB_*` account and use **Connect to configured database**, or enter credentials in the admin-only connection panel. The OMCS workbench starts in offline mode and can be connected by an administrator as needed.
+6. Start the main dashboard with `python -m streamlit run app.py`. For administrator telemetry, configure the separate `DB_*` account and select its database name under **Frequently Used Databases**, or enter credentials in the admin-only connection panel. The OMCS workbench starts in offline mode and can be connected by an administrator as needed.
 
 ## What was verified
 
