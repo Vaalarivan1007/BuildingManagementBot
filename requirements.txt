@@ -1,14 +1,12 @@
 # Web Framework & Interface
-streamlit>=1.49.0
+streamlit>=1.30.0
 
 # Data Processing & Analytics
 pandas>=2.0.0
 numpy>=1.24.0
 
 # Database Connectors
-mysql-connector-python>=9.2.0
-sqlglot==25.34.1
-sqlparse>=0.5.3
+mysql-connector-python>=8.0.30
 
 # LLM Frameworks & Local Serving
 ollama>=0.1.0

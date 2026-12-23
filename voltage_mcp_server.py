@@ -1,21 +1,18 @@
 import sys
+import os
 import json
 from decimal import Decimal
 import pandas as pd
-from dotenv import load_dotenv
-
-load_dotenv()
-
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql
-from llm_engine import CURRENT_THERMAL_SPECIALIST_PROMPT, LLMEngine
+from llm_engine import LLMEngine
 
 engine = None
 
 def get_engine():
     global engine
     if engine is None:
-        sys.stderr.write("• [Current & Thermal Agent] Loading LLM Engine...\n")
+        sys.stderr.write("• [Voltage Agent] Loading LLM Engine...\n")
         sys.stderr.flush()
         engine = LLMEngine()
         engine.load()
@@ -37,7 +34,7 @@ def handle_request(request):
             "id": req_id,
             "result": {
                 "tools": [
-                    {"name": "query_current_energy", "description": "Query phase currents, thermal readings, and cumulative energy"}
+                    {"name": "query_voltage_metrics", "description": "Query R/Y/B phase voltages and neutral potential"}
                 ]
             }
         }
@@ -45,14 +42,14 @@ def handle_request(request):
         tool_name = params.get("name")
         args = params.get("arguments", {})
         
-        if tool_name == "query_current_energy":
+        if tool_name == "query_voltage_metrics":
             try:
                 natural_prompt = args.get("natural_prompt", "")
-                host = args.get("host", "121.242.232.215")
-                port = int(args.get("port", 3306))
-                user = args.get("user", "intern01")
-                password = args.get("password", "Intern01@Rouser#2026")
-                database = args.get("database", "sunandjay")
+                host = os.getenv("DB_HOST", "")
+                port = int(os.getenv("DB_PORT", "3306"))
+                user = os.getenv("DB_USER", "")
+                password = os.getenv("DB_PASSWORD", "")
+                database = os.getenv("DB_NAME", "")
 
                 reader = SchemaReader(host, port, user, password, database)
                 reader.connect()
@@ -60,13 +57,7 @@ def handle_request(request):
                 tables = reader.get_tables()
 
                 llm = get_engine()
-                raw_sql = llm.generate_validated_sql(
-                    natural_prompt,
-                    schema_text,
-                    tables,
-                    history=[],
-                    specialist_prompt=CURRENT_THERMAL_SPECIALIST_PROMPT,
-                )
+                raw_sql = llm.generate_sql(natural_prompt, schema_text, history=[])
                 clean_sql = validate_sql(raw_sql, tables)
                 pretty_sql = format_sql(clean_sql)
 

@@ -7,7 +7,7 @@ from openai import OpenAI
 # 1. Local Ollama Server on AWS g4dn.2xlarge (16GB T4 VRAM)
 client = OpenAI(
     base_url="http://localhost:11434/v1",
-    api_key="ollama"
+    api_key=os.getenv("NMS_OPENAI_API_KEY", "ollama")
 )
 
 SQL_MODEL = "qwen2.5-coder:7b"
@@ -16,11 +16,11 @@ TEXT_MODEL = "gemma2:9b"
 
 # 2. MySQL Read-Only Connection via PyMySQL
 DB_CONFIG = {
-    "host": os.getenv("NMS_DB_HOST", "10.20.31.15"),
+    "host": os.getenv("NMS_DB_HOST", ""),
     "port": int(os.getenv("NMS_DB_PORT", 3306)),
-    "user": os.getenv("NMS_DB_USER", "omcsrouser"),
+    "user": os.getenv("NMS_DB_USER", ""),
     "password": os.getenv("NMS_DB_PASS", ""),
-    "database": os.getenv("NMS_DB_NAME", "OMCSMGMT_2_0_0"),
+    "database": os.getenv("NMS_DB_NAME", ""),
     "charset": "utf8mb4",
     "connect_timeout": 5
 }

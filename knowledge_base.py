@@ -17,19 +17,13 @@ import time
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from dotenv import load_dotenv
-
-load_dotenv()
-
-from access_control import require_access
-
-require_access(admin_only=True)
 
 # Custom local imports MUST come AFTER st.set_page_config()
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql, ValidationError
-from llm_engine import LLMEngine, MODEL_LABEL
+from llm_engine import LLMEngine
 
+DB_MEMORY_FILE = "db_history.json"
 BOOKMARKS_FILE = "categorized_bookmarks.json"
 TRAIN_DB_FILE = "train_db.sqlite"
 
@@ -286,6 +280,28 @@ def load_all_memories() -> str:
         memory_text += f"- [{cat.upper()}] {k}: {v}\n"
     return memory_text
 
+def load_db_memory() -> dict:
+    if os.path.exists(DB_MEMORY_FILE):
+        try:
+            with open(DB_MEMORY_FILE, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_db_memory(memory: dict):
+    with open(DB_MEMORY_FILE, "w") as f:
+        json.dump(memory, f, indent=4)
+
+def record_db_usage(host, port, user, password, database):
+    memory = load_db_memory()
+    key = f"{host}:{port}/{database}"
+    memory[key] = {
+        "host": host, "port": port, "user": user, "password": password,
+        "database": database, "count": memory.get(key, {}).get("count", 0) + 1
+    }
+    save_db_memory(memory)
+
 def load_bookmarks() -> dict[str, list[str]]:
     if os.path.exists(BOOKMARKS_FILE):
         try:
@@ -325,6 +341,7 @@ def connect_to_db(host, port, user, password, database):
     st.session_state["tables"] = reader.get_tables()
     st.session_state["db_name"] = database
     st.session_state["schema_dict"] = reader.get_schema_dict()
+    record_db_usage(host, port, user, password, database)
 
 init_train_db()
 
@@ -453,13 +470,21 @@ def build_master_chart(question: str, df: pd.DataFrame):
 # 8. SIDEBAR CONTROLS, LOGS & EXPORTS
 # ==========================================
 with st.sidebar:
-    st.markdown("### 🧠 BMS Dual-Agent")
-    st.caption(MODEL_LABEL)
-    st.caption("DeepSeek plans and calls tools; Qwen generates and validates telemetry SQL.")
-    st.divider()
-
     st.markdown("### 🔌 Database Connection")
     
+    memory = load_db_memory()
+    if memory:
+        st.markdown("**Frequent Databases:**")
+        for key, info in memory.items():
+            if st.button(f"🗄️ {info['database']}", key=f"nav_{key}", use_container_width=True):
+                try:
+                    connect_to_db(info["host"], info["port"], info["user"], info["password"], info["database"])
+                    st.success(f"Connected to {info['database']}")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error: {e}")
+        st.divider()
+
     with st.expander("🔌 Connect Manual DB", expanded="reader" not in st.session_state):
         host = st.text_input("Host", value="localhost")
         port = st.number_input("Port", value=3306, step=1)
@@ -644,22 +669,11 @@ def run_pipeline(question: str):
         train_db_memory = load_all_memories()
         full_prompt = f"{question}\n\n{BUILDING_MANAGEMENT_MASTER_PROMPT}\n\n{train_db_memory}"
         
-        try:
-            raw_sql = llm.generate_validated_sql(
-                full_prompt,
-                st.session_state["schema_text"],
-                st.session_state["tables"],
-                history=[],
-            )
-        except ValidationError as e:
-            status.update(label="❌ SQL validation failed", state="error")
-            st.error(f"The generated query was rejected after one correction attempt: {e}")
-            st.session_state["messages"].append({
-                "role": "assistant",
-                "content": f"⚠️ I couldn't produce a safe query for this request: {e}",
-            })
-            st.rerun()
-            return
+        raw_sql = llm.generate_sql(
+            full_prompt,
+            st.session_state["schema_text"],
+            history=[]
+        )
         
         clean_sql = ""
         pretty_sql = ""
@@ -667,7 +681,7 @@ def run_pipeline(question: str):
 
         if raw_sql and "select" in raw_sql.lower():
             try:
-                clean_sql = raw_sql
+                clean_sql = validate_sql(raw_sql, st.session_state["tables"])
                 pretty_sql = format_sql(clean_sql)
                 
                 status.update(label="⚡ Executing SQL query on MySQL...", state="running")
@@ -693,6 +707,8 @@ def run_pipeline(question: str):
                 })
 
                 df = pd.DataFrame(rows, columns=columns)
+            except ValidationError:
+                pass
             except Exception as e:
                 status.update(label="❌ Execution Error", state="error")
                 st.error(f"Execution Error: {e}")

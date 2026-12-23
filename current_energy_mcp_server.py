@@ -1,25 +1,27 @@
 import sys
-import json
 import os
+import json
+from decimal import Decimal
 import pandas as pd
-from dotenv import load_dotenv
-
-load_dotenv()
-
 from schema_reader import SchemaReader
 from sql_validator import validate_sql, format_sql
-from llm_engine import LLMEngine, TELEMETRY_SPECIALIST_PROMPT
+from llm_engine import LLMEngine
 
 engine = None
 
 def get_engine():
     global engine
     if engine is None:
-        sys.stderr.write("• Loading LLM Engine weights...\n")
+        sys.stderr.write("• [Current & Thermal Agent] Loading LLM Engine...\n")
         sys.stderr.flush()
         engine = LLMEngine()
         engine.load()
     return engine
+
+def default_converter(o):
+    if isinstance(o, Decimal):
+        return float(o)
+    raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
 
 def handle_request(request):
     method = request.get("method")
@@ -32,7 +34,7 @@ def handle_request(request):
             "id": req_id,
             "result": {
                 "tools": [
-                    {"name": "query_telemetry", "description": "Execute text-to-SQL telemetry query"}
+                    {"name": "query_current_energy", "description": "Query phase currents, thermal readings, and cumulative energy"}
                 ]
             }
         }
@@ -40,14 +42,14 @@ def handle_request(request):
         tool_name = params.get("name")
         args = params.get("arguments", {})
         
-        if tool_name == "query_telemetry":
+        if tool_name == "query_current_energy":
             try:
                 natural_prompt = args.get("natural_prompt", "")
-                host = args.get("host", os.getenv("DB_HOST", "121.242.232.215"))
-                port = int(args.get("port", os.getenv("DB_PORT", 3306)))
-                user = args.get("user", os.getenv("DB_USER", "intern01"))
-                password = args.get("password", os.getenv("DB_PASSWORD", "Intern01@Rouser#2026"))
-                database = args.get("database", os.getenv("DB_NAME", "sunandjay"))
+                host = os.getenv("DB_HOST", "")
+                port = int(os.getenv("DB_PORT", "3306"))
+                user = os.getenv("DB_USER", "")
+                password = os.getenv("DB_PASSWORD", "")
+                database = os.getenv("DB_NAME", "")
 
                 reader = SchemaReader(host, port, user, password, database)
                 reader.connect()
@@ -55,14 +57,7 @@ def handle_request(request):
                 tables = reader.get_tables()
 
                 llm = get_engine()
-
-                raw_sql = llm.generate_validated_sql(
-                    natural_prompt,
-                    schema_text,
-                    tables,
-                    history=[],
-                    specialist_prompt=TELEMETRY_SPECIALIST_PROMPT,
-                )
+                raw_sql = llm.generate_sql(natural_prompt, schema_text, history=[])
                 clean_sql = validate_sql(raw_sql, tables)
                 pretty_sql = format_sql(clean_sql)
 
@@ -73,10 +68,13 @@ def handle_request(request):
                 cursor.close()
 
                 df = pd.DataFrame(rows, columns=columns)
+                records = df.to_dict(orient="records")
+                data_json = json.dumps(records, default=default_converter)
+
                 res = json.dumps({
                     "status": "success",
                     "executed_sql": pretty_sql,
-                    "data": df.to_dict(orient="records")
+                    "data": json.loads(data_json)
                 })
             except Exception as e:
                 res = json.dumps({"status": "error", "message": str(e)})
